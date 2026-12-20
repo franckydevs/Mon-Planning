@@ -22,6 +22,8 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // The application is fully local; block remote navigation and pop-ups.
+  window.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('monplanning://app/')) event.preventDefault(); });
   await window.loadURL('monplanning://app/index.html');
   window.show();

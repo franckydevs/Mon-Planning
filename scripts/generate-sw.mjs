@@ -45,9 +45,10 @@ export async function collectPrecache(distDir) {
   return { files, version: hasher.digest('hex').slice(0, 16) };
 }
 
-export function renderServiceWorker(files, version) {
+export function renderServiceWorker(files, version, appVersion = 'non-definie') {
   return `/* Mon Planning offline bundle ${version}; all production resources must be available locally. */
 const CACHE_VERSION = '${version}';
+const APP_VERSION = '${appVersion}';
 const CACHE_NAME = 'mon-planning-offline-' + CACHE_VERSION;
 const OLD_CACHE_PREFIXES = ['mon-planning-offline-', 'mon-planning-v1-'];
 const PRECACHE = ${JSON.stringify(files)};
@@ -112,7 +113,7 @@ self.addEventListener('message', event => {
       if (!response?.ok || response.headers.get('X-Mon-Planning-Cache-Version') !== CACHE_VERSION ||
           !(await response.arrayBuffer()).byteLength) missing.push(file);
     }
-    port.postMessage({ type: 'MON_PLANNING_OFFLINE_CHECK', ready: missing.length === 0, missing, version: CACHE_VERSION, files: PRECACHE });
+    port.postMessage({ type: 'MON_PLANNING_OFFLINE_CHECK', ready: missing.length === 0, missing, version: CACHE_VERSION, appVersion: APP_VERSION, files: PRECACHE });
   })().catch(() => {
     port.postMessage({ type: 'MON_PLANNING_OFFLINE_CHECK', ready: false, missing: ['cache inaccessible'] });
   }));
@@ -150,7 +151,9 @@ self.addEventListener('fetch', event => {
 
 export async function buildWorker(distDir) {
   const { files, version } = await collectPrecache(distDir);
-  await writeFile(path.join(distDir, 'sw.js'), renderServiceWorker(files, version), 'utf8');
+  const manifest = JSON.parse(await readFile(path.resolve('package.json'), 'utf8'));
+  if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(manifest.version)) throw new Error('Invalid application version');
+  await writeFile(path.join(distDir, 'sw.js'), renderServiceWorker(files, version, manifest.version), 'utf8');
   console.log(`Mon Planning PWA: ${files.length} files precached as normalized responses, ${version}`);
   return { files, version };
 }

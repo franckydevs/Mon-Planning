@@ -14,6 +14,7 @@ import {
   shiftMonth, shiftWeek, sumShiftMinutes, toLocalDateKey,
 } from './logic.js';
 
+const APP_DISPLAY_VERSION = typeof __MON_PLANNING_VERSION__ === 'string' ? __MON_PLANNING_VERSION__ : 'version inconnue';
 const app = document.querySelector('#app');
 const liveRegion = document.querySelector('#live-region');
 // Keep the picker outside the re-rendered #app. Chrome may fire focus/visibility
@@ -184,7 +185,7 @@ function shell(content) {
         <nav class="primary-nav">${navigationMarkup()}</nav>
         <div class="sidebar-bottom">
           <div class="privacy-note"><span class="privacy-dot"></span><span><strong>Vos données restent ici</strong><small>Stockées sur cet appareil</small></span></div>
-          <small class="version-label">Mon Planning · base 1.0.0-rc.4</small>
+          <small class="version-label">Mon Planning · ${escapeHtml(APP_DISPLAY_VERSION)}</small>
         </div>
       </aside>
       <main class="main-area">
@@ -425,7 +426,7 @@ function renderSettings() {
   const active = state.jobs.filter((job) => job.active);
   const archived = state.jobs.filter((job) => !job.active);
   return `<div class="page-heading"><div><p class="eyebrow">PERSONNALISEZ VOTRE ESPACE</p><h1>Réglages</h1><p class="page-lead">Gérez vos emplois et adaptez Mon Planning à vos habitudes.</p></div><button class="button button-primary" data-action="new-job"><span>＋</span> Ajouter un emploi</button></div>
-    <article class="card settings-card"><div class="settings-group"><div class="settings-icon">◐</div><div class="settings-copy"><strong>Apparence</strong><small>Choisissez un thème confortable</small></div><label class="theme-control"><span>Thème sombre</span><input class="theme-checkbox" type="checkbox" ${state.theme === 'dark' ? 'checked' : ''} aria-label="Activer le thème sombre"><span class="switch" aria-hidden="true"></span></label></div><div class="settings-group"><div class="settings-icon">▣</div><div class="settings-copy"><strong>Stockage</strong><small>Base locale sur cet appareil</small></div><span class="storage-status ${state.storageReady ? 'is-ready' : ''}"><span></span>${state.storageReady ? 'Prêt' : state.storageError ? 'Indisponible' : 'Initialisation…'}</span></div><div class="settings-group"><div class="settings-icon">⌁</div><div class="settings-copy"><strong>Accès hors ligne</strong><small>Ne coupez pas le serveur avant « Prêt hors ligne ».</small></div><span id="offline-ready-status" class="storage-status ${state.offlineStatus === 'ready' ? 'is-ready' : ''}"><span></span>${OFFLINE_LABELS[state.offlineStatus]}</span></div></article>
+    <article class="card settings-card"><div class="settings-group"><div class="settings-icon">◐</div><div class="settings-copy"><strong>Apparence</strong><small>Choisissez un thème confortable</small></div><label class="theme-control"><span>Thème sombre</span><input class="theme-checkbox" type="checkbox" ${state.theme === 'dark' ? 'checked' : ''} aria-label="Activer le thème sombre"><span class="switch" aria-hidden="true"></span></label></div><div class="settings-group"><div class="settings-icon">▣</div><div class="settings-copy"><strong>Stockage</strong><small>Base locale sur cet appareil</small></div><span class="storage-status ${state.storageReady ? 'is-ready' : ''}"><span></span>${state.storageReady ? 'Prêt' : state.storageError ? 'Indisponible' : 'Initialisation…'}</span></div><div class="settings-group"><div class="settings-icon">⌁</div><div class="settings-copy"><strong>Accès hors ligne</strong><small>Ne coupez pas le serveur avant « Prêt hors ligne ».</small></div><span id="offline-ready-status" class="storage-status ${['ready', 'desktop'].includes(state.offlineStatus) ? 'is-ready' : ''}"><span></span>${OFFLINE_LABELS[state.offlineStatus]}</span></div></article>
     <section class="jobs-section"><div class="section-heading"><div><p class="eyebrow">MES EMPLOIS</p><h2>Mes emplois et contrats</h2><p class="page-lead">Chaque emploi garde son propre planning et son historique.</p></div><button class="button button-secondary" data-action="new-job">＋ Ajouter</button></div>
       ${active.length ? `<div class="job-list">${active.map(jobCard).join('')}</div>` : `<article class="card job-empty">${emptyState({ icon: '▣', title: 'Aucun emploi enregistré', detail: 'Vous pourrez créer un profil quand vous le souhaiterez. Le planning peut aussi être utilisé sans emploi associé.', action: { action: 'new-job', label: 'Ajouter un emploi' } })}</article>`}
       ${archived.length ? `<details class="archived-jobs"><summary>Emplois archivés (${archived.length})</summary><div class="job-list">${archived.map(jobCard).join('')}</div></details>` : ''}
@@ -984,7 +985,7 @@ watchOfflineReadiness(status => {
   const indicator = app.querySelector('#offline-ready-status');
   if (indicator) {
     indicator.lastChild.textContent = OFFLINE_LABELS[status];
-    indicator.classList.toggle('is-ready', status === 'ready');
+    indicator.classList.toggle('is-ready', status === 'ready' || status === 'desktop');
   }
 });
 initialize();
