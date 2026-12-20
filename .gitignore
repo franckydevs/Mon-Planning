@@ -22,3 +22,21 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Mon Planning - Protection des donnees
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
+*backup*.json
+*sauvegarde*.json
+release-ubuntu/
+release/
+backups/
+sauvegardes/
+coverage/
