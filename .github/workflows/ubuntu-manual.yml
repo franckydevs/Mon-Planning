@@ -1,0 +1,32 @@
+# Manual build only. This workflow does not publish to GitHub Releases,
+# change another repository, or expose personal data.
+name: Construire Mon Planning Ubuntu (manuel)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Installer les dépendances existantes
+        run: npm ci
+      - name: Ajouter les outils de packaging Ubuntu
+        run: npm install --no-save electron@45.7.0 electron-builder@26.18.0
+      - name: Tests et compilation
+        run: |
+          npm test
+          npm run build
+          npm audit --audit-level=high
+      - name: Construire AppImage sans publication
+        run: npx electron-builder --linux AppImage --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mon-Planning-Ubuntu-candidat
+          path: release-ubuntu/*.AppImage
+          if-no-files-found: error

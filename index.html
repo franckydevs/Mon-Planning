@@ -5,10 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f6f4fb" />
     <meta name="description" content="Mon Planning — votre temps de travail, simplement." />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="./icons/icon-192.png" />
     <title>Mon Planning</title>
   </head>
   <body>
     <div id="app"></div>
+    <!-- Persistent file picker: outside #app so focus-triggered renders cannot destroy it. -->
+    <input id="restore-picker" type="file" accept=".json,application/json" hidden />
     <div id="live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

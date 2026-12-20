@@ -2,6 +2,11 @@ import './style.css';
 import { activeSession, displayMinutes, periodDisplayMinutes, sessionMinutesByLocalDay, displaySignedMinutes, displayWorkedDuration, paidBreakMinutes, periodWorkedMs, toLocalDateTime, unpaidBreakMinutes, validateManualRecord, workedMs } from './clock-logic.js';
 import { beginClock, beginPause, endClock, finishPause, saveManualClock, voidClockEntry } from './clock-store.js';
 import { db, getPreference, setPreference } from './database.js';
+import { salarySettings, leaveEntries } from './optional-store.js';
+import { reportBounds, reportMarkup, extraSettingsMarkup, generateReport } from './extended-ui.js';
+import { reportCsv, reportXlsx, downloadBlob } from './report-export.js';
+import { grossForJob, validateLeaveEntry } from './report-core.js';
+import { makeBackup, parseBackup, restoreBackup, downloadBackup, importBackupFile } from './backup.js';
 import {
   addDays, calculateShiftMinutes, formatDuration, frenchPublicHolidays,
   getWeekDates, monthGrid, normalizeJob, normalizeShift, parseDateKey,
@@ -10,6 +15,10 @@ import {
 
 const app = document.querySelector('#app');
 const liveRegion = document.querySelector('#live-region');
+// Keep the picker outside the re-rendered #app. Chrome may fire focus/visibility
+// when the native file chooser closes, which previously removed its input.
+const restorePicker = document.querySelector('#restore-picker');
+let restoreBusy = false;
 const today = new Date();
 const state = {
   page: 'home',
@@ -27,6 +36,21 @@ const state = {
   clockJobId: null,
   clockBusy: false,
   monthShifts: [],
+  reportMode: 'month',
+  reportAnchor: today,
+  reportCustomStart: toLocalDateKey(new Date(today.getFullYear(), today.getMonth(), 1)),
+  reportCustomEnd: toLocalDateKey(today),
+  reportJobFilter: 'all',
+  reportShifts: [],
+  salarySettings: [],
+  leaveEntries: [],
+  financeEnabled: false,
+  financeJobId: '',
+  leaveJobFilter: 'all',
+  reminderEnabled: false,
+  reminderTime: '08:00',
+  restoreMessage: '',
+  restoreStatus: 'info',
   storageReady: false,
   storageError: false,
   modal: null,
@@ -116,6 +140,17 @@ async function loadViewData() {
     state.timeEdits = await db.timeEdits.orderBy('changedAt').reverse().limit(40).toArray();
   }
   state.templates = await db.weekTemplates.orderBy('createdAt').reverse().toArray();
+  if (state.page === 'hours' || state.page === 'settings') {
+    const [reportFirst, reportLast] = reportBounds(state);
+    // Validate the selected reporting period before querying the database.
+    if (reportFirst > reportLast || (Date.parse(reportLast) - Date.parse(reportFirst)) > 732 * 86400000) {
+      throw new Error('Choisissez une période valide de deux ans maximum.');
+    }
+    state.reportShifts = await db.shifts.where('date').between(reportFirst, reportLast, true, true).toArray();
+    if (state.page !== 'hours') state.workSessions = await db.workSessions.toArray();
+    state.salarySettings = await salarySettings.toArray();
+    state.leaveEntries = await leaveEntries.toArray();
+  }
 }
 
 function navigationMarkup() {
@@ -147,7 +182,7 @@ function shell(content) {
         <nav class="primary-nav">${navigationMarkup()}</nav>
         <div class="sidebar-bottom">
           <div class="privacy-note"><span class="privacy-dot"></span><span><strong>Vos données restent ici</strong><small>Stockées sur cet appareil</small></span></div>
-          <small class="version-label">Mon Planning · base 0.3.1</small>
+          <small class="version-label">Mon Planning · base 1.0.0-rc.2</small>
         </div>
       </aside>
       <main class="main-area">
@@ -381,7 +416,7 @@ function renderHours() {
     const real = dailyDisplay[index];
     return `<div class="hours-row"><span>${escapeHtml(titleCase(new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric' }).format(date)))}</span><span>${formatDuration(plan)}</span><strong>${formatDuration(real)}</strong><strong class="${real < plan ? 'hours-negative' : ''}">${displaySignedMinutes(real - plan)}</strong></div>`;
   }).join('');
-  return `<div class="page-heading"><div><p class="eyebrow">VOTRE SUIVI</p><h1>Mes heures</h1><p class="page-lead">Heures planifiées et heures réellement pointées restent distinctes.</p></div></div><div class="summary-grid"><article class="card summary-card"><span class="section-kicker">PRÉVUES CETTE SEMAINE</span><strong>${formatDuration(planned)}</strong><small>Selon votre planning</small></article><article class="card summary-card"><span class="section-kicker">RÉALISÉES CETTE SEMAINE</span><strong>${formatDuration(actual)}</strong><small>Pointages et saisies manuelles</small></article><article class="card summary-card"><span class="section-kicker">ÉCART CETTE SEMAINE</span><strong class="${actual < planned ? 'hours-negative' : ''}">${displaySignedMinutes(actual - planned)}</strong><small>Réalisées moins prévues (pas un solde d’heures supplémentaires)</small></article></div><article class="card simple-card hours-month-card"><div><span class="section-kicker">CE MOIS-CI</span><h2>${formatDuration(monthPlanned)} prévues · ${formatDuration(monthActual)} réalisées</h2></div><span class="hours-month-diff">Écart ${displaySignedMinutes(monthActual - monthPlanned)}</span></article><article class="card simple-card hours-table is-actual"><div class="card-heading"><div><span class="section-kicker">DU ${escapeHtml(dateRange(dates[0], dates[6]))}</span><h2>Détail de la semaine</h2></div><button class="button button-secondary" data-page="clock">Ouvrir la pointeuse</button></div><div class="hours-table-head"><span>Jour</span><span>Prévu</span><span>Réel</span><span>Écart</span></div>${rows}<div class="hours-total-row"><strong>Total de la semaine</strong><span>${formatDuration(planned)}</span><strong>${formatDuration(actual)}</strong><strong>${displaySignedMinutes(actual - planned)}</strong></div></article><p class="helper-text">Chaque pointage est arrondi à la minute inférieure ; ses minutes sont ensuite réparties entre les jours civils réels. Les minutes d’un pointage ne sont jamais reportées sur un autre. Le bilan annuel et les exports seront ajoutés au chapitre suivant.</p>`;
+  return `<div class="page-heading"><div><p class="eyebrow">VOTRE SUIVI</p><h1>Mes heures</h1><p class="page-lead">Heures planifiées et heures réellement pointées restent distinctes.</p></div></div><div class="summary-grid"><article class="card summary-card"><span class="section-kicker">PRÉVUES CETTE SEMAINE</span><strong>${formatDuration(planned)}</strong><small>Selon votre planning</small></article><article class="card summary-card"><span class="section-kicker">RÉALISÉES CETTE SEMAINE</span><strong>${formatDuration(actual)}</strong><small>Pointages et saisies manuelles</small></article><article class="card summary-card"><span class="section-kicker">ÉCART CETTE SEMAINE</span><strong class="${actual < planned ? 'hours-negative' : ''}">${displaySignedMinutes(actual - planned)}</strong><small>Réalisées moins prévues (pas un solde d’heures supplémentaires)</small></article></div><article class="card simple-card hours-month-card"><div><span class="section-kicker">CE MOIS-CI</span><h2>${formatDuration(monthPlanned)} prévues · ${formatDuration(monthActual)} réalisées</h2></div><span class="hours-month-diff">Écart ${displaySignedMinutes(monthActual - monthPlanned)}</span></article><article class="card simple-card hours-table is-actual"><div class="card-heading"><div><span class="section-kicker">DU ${escapeHtml(dateRange(dates[0], dates[6]))}</span><h2>Détail de la semaine</h2></div><button class="button button-secondary" data-page="clock">Ouvrir la pointeuse</button></div><div class="hours-table-head"><span>Jour</span><span>Prévu</span><span>Réel</span><span>Écart</span></div>${rows}<div class="hours-total-row"><strong>Total de la semaine</strong><span>${formatDuration(planned)}</span><strong>${formatDuration(actual)}</strong><strong>${displaySignedMinutes(actual - planned)}</strong></div></article><p class="helper-text">Chaque pointage est arrondi à la minute inférieure ; ses minutes sont ensuite réparties entre les jours civils réels. Les minutes d’un pointage ne sont jamais reportées sur un autre. Les bilans détaillés et les exports CSV, Excel et PDF sont disponibles ci-dessous.</p>`;
 }
 
 function renderSettings() {
@@ -424,7 +459,9 @@ function render() {
   const token = ++renderToken;
   loadViewData().then(() => {
     if (token !== renderToken) return;
-    const content = ({ home: renderHome, planning: renderPlanning, clock: renderClock, hours: renderHours, settings: renderSettings })[state.page]();
+    let content = ({ home: renderHome, planning: renderPlanning, clock: renderClock, hours: renderHours, settings: renderSettings })[state.page]();
+    if (state.page === 'hours') content += reportMarkup(state);
+    if (state.page === 'settings') content += extraSettingsMarkup(state);
     shell(content);
   }).catch((error) => {
     console.error('Lecture de la base locale impossible.', error);
@@ -576,6 +613,109 @@ function setModal(modal) {
   render();
 }
 
+function advanceReport(direction) {
+  const original = state.reportAnchor;
+  if (state.reportMode === 'week') state.reportAnchor = addDays(original, 7 * direction);
+  else if (state.reportMode === 'year') state.reportAnchor = new Date(original.getFullYear() + direction, original.getMonth(), 1);
+  else state.reportAnchor = shiftMonth(original, direction);
+  render();
+}
+
+async function exportReport(format) {
+  const report = generateReport(state);
+  const filename = `Mon-Planning-${report.first}-${report.last}`;
+  if (format === 'csv') downloadBlob(new Blob([reportCsv(report)], { type: 'text/csv;charset=utf-8' }), `${filename}.csv`);
+  else if (format === 'xlsx') downloadBlob(reportXlsx(report), `${filename}.xlsx`);
+  else if (format === 'pdf') window.print(); // Save as PDF in the browser's print dialogue.
+}
+
+async function saveSalarySettings(form) {
+  const jobKey = String(new FormData(form).get('jobKey') ?? '');
+  if (!state.jobs.some((job) => String(job.id) === jobKey)) return showFormError(form, 'Choisissez un emploi.');
+  const hourlyGross = Number(new FormData(form).get('hourlyGross'));
+  const extraGross = Number(new FormData(form).get('extraGross'));
+  try { grossForJob(0, hourlyGross, extraGross); }
+  catch (error) { return showFormError(form, error.message); }
+  await salarySettings.put({ jobKey, hourlyGross, extraGross, updatedAt: new Date().toISOString() });
+  state.financeJobId = jobKey;
+  notify('Estimation de rémunération enregistrée.');
+}
+
+async function saveLeaveEntry(form) {
+  let value;
+  try { value = validateLeaveEntry(Object.fromEntries(new FormData(form).entries())); }
+  catch (error) { return showFormError(form, error.message); }
+  if (value.jobId != null && !state.jobs.some((job) => job.id === value.jobId)) return showFormError(form, 'Emploi inexistant.');
+  await leaveEntries.add({ ...value, createdAt: new Date().toISOString() });
+  notify('Mouvement de compteur enregistré.');
+}
+
+async function voidLeaveEntry(id) {
+  const entry = await leaveEntries.get(id);
+  if (!entry || entry.voidedAt) return;
+  if (!window.confirm('Annuler ce mouvement ? Il restera dans l’historique.')) return;
+  await leaveEntries.update(id, { voidedAt: new Date().toISOString() });
+  notify('Mouvement annulé, historique conservé.');
+}
+
+async function runBackupDownload() {
+  const data = await makeBackup();
+  downloadBackup(data);
+  notify('Téléchargement de la sauvegarde demandé. Vérifiez le fichier dans Téléchargements.');
+}
+
+function restoreFeedback(message, status = 'info') {
+  state.restoreMessage = message;
+  state.restoreStatus = status;
+  render();
+}
+
+async function runRestore(file) {
+  restoreFeedback('Lecture et vérification de la sauvegarde JSON…');
+  const payload = await importBackupFile(file); // Checks format and SHA-256 before any write.
+  const savedOn = new Date(payload.createdAt);
+  const timestamp = Number.isFinite(savedOn.getTime()) ? savedOn.toLocaleString('fr-FR') : 'date inconnue';
+  if (!window.confirm(`Sauvegarde du ${timestamp}. Elle remplacera les données locales de CE profil Chrome. Continuer ?`)) {
+    restoreFeedback('Restauration annulée. Les données existantes sont intactes.');
+    return;
+  }
+  // User's current data must be backed up BEFORE the first write.
+  const safetyCopy = await makeBackup();
+  downloadBackup(safetyCopy, 'Mon-Planning-Avant-Restauration');
+  if (!window.confirm('IMPORTANT : vérifiez dans Téléchargements la sauvegarde de sécurité « Mon-Planning-Avant-Restauration ». Mettez-la à l’abri, puis confirmez pour remplacer les données de CE profil.')) {
+    restoreFeedback('Restauration annulée après la sauvegarde de sécurité. Aucune donnée remplacée.');
+    return;
+  }
+  await restoreBackup(payload); // Dexie transaction: all tables or none.
+  // Reload all local preferences and the current view without erasing the
+  // success message (a full page reload would hide the confirmation).
+  await initialize();
+  restoreFeedback('Restauration terminée avec succès. Vérifiez vos emplois, pointages et compteurs.', 'success');
+  notify('Sauvegarde restaurée avec succès.');
+}
+
+async function saveReminder(form) {
+  const enabled = !!form.elements.enabled.checked;
+  const time = String(form.elements.time.value);
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return showFormError(form, 'Heure de rappel invalide.');
+  if (enabled && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+  await setPreference('reminder', { enabled, time });
+  state.reminderEnabled = enabled;
+  state.reminderTime = time;
+  notify(enabled ? 'Rappel activé lorsque l’application est ouverte.' : 'Rappel désactivé.');
+}
+
+function checkReminder() {
+  if (!state.reminderEnabled || document.hidden) return;
+  const now = new Date();
+  const current = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const marker = `${toLocalDateKey(now)}-${current}`;
+  if (current !== state.reminderTime || checkReminder.previous === marker) return;
+  checkReminder.previous = marker;
+  if ('Notification' in window && Notification.permission === 'granted') new Notification('Mon Planning', { body: 'Pensez à vérifier votre pointage.' });
+  else announce('Rappel Mon Planning : pensez à vérifier votre pointage.');
+}
+
 async function handleClick(event) {
   const target = event.target.closest('button, a, [data-action="close-modal"]');
   if (!target || !app.contains(target)) return;
@@ -647,6 +787,20 @@ async function handleClick(event) {
     case 'new-clock-entry': setModal({ type: 'clock-entry' }); break;
     case 'edit-clock-entry': setModal({ type: 'clock-entry', id: target.dataset.id }); break;
     case 'void-clock-entry': await cancelClockEntry(Number(target.dataset.id)); break;
+    case 'report-prev': advanceReport(-1); break;
+    case 'report-next': advanceReport(1); break;
+    case 'refresh-report': render(); break;
+    case 'export-csv': await exportReport('csv'); break;
+    case 'export-xlsx': await exportReport('xlsx'); break;
+    case 'export-pdf': await exportReport('pdf'); break;
+    case 'backup-json': await runBackupDownload(); break;
+    case 'choose-backup-json':
+      if (!restorePicker) throw new Error('Sélecteur de sauvegarde indisponible.');
+      if (restoreBusy) return;
+      restorePicker.value = ''; // Selecting the same file twice must work.
+      restorePicker.click(); // Synchronous user gesture, before any await.
+      break;
+    case 'void-leave': await voidLeaveEntry(Number(target.dataset.id)); break;
   }
 }
 
@@ -659,6 +813,9 @@ async function handleSubmit(event) {
   if (form.dataset.form === 'shift') await saveShift(form);
   if (form.dataset.form === 'template') await saveTemplate(form);
   if (form.dataset.form === 'clock-entry') await saveClockEntryForm(form);
+  if (form.dataset.form === 'salary') await saveSalarySettings(form);
+  if (form.dataset.form === 'leave-entry') await saveLeaveEntry(form);
+  if (form.dataset.form === 'reminder') await saveReminder(form);
 }
 
 function handleChange(event) {
@@ -673,6 +830,30 @@ function handleChange(event) {
   if (event.target.matches('[data-change="clock-job"]')) {
     state.clockJobId = event.target.value ? Number(event.target.value) : null;
     setPreference('lastClockJobId', state.clockJobId).catch((error) => console.warn('Préférence non enregistrée.', error));
+  }
+  if (event.target.matches('[data-change="report-mode"]')) {
+    state.reportMode = event.target.value; render(); return;
+  }
+  if (event.target.matches('[data-change="report-job"]')) {
+    state.reportJobFilter = event.target.value; render(); return;
+  }
+  if (event.target.matches('[data-change="report-start"]')) {
+    if (event.target.value > state.reportCustomEnd) return notify('La date de début doit précéder la fin.');
+    state.reportCustomStart = event.target.value; render(); return;
+  }
+  if (event.target.matches('[data-change="report-end"]')) {
+    if (event.target.value < state.reportCustomStart) return notify('La fin doit suivre le début.');
+    state.reportCustomEnd = event.target.value; render(); return;
+  }
+  if (event.target.matches('[data-change="salary-enabled"]')) {
+    state.financeEnabled = event.target.checked;
+    setPreference('financeEnabled', state.financeEnabled).then(render).catch((err) => notify(err.message)); return;
+  }
+  if (event.target.matches('[data-change="salary-job"]')) {
+    state.financeJobId = event.target.value; render(); return;
+  }
+  if (event.target.matches('[data-change="leave-job"]')) {
+    state.leaveJobFilter = event.target.value; render(); return;
   }
   if (event.target.matches('.theme-checkbox')) toggleTheme();
 }
@@ -749,6 +930,26 @@ async function applyTemplate(id) {
 app.addEventListener('click', (event) => { handleClick(event).catch((error) => { console.error(error); notify('Une erreur est survenue. Vos données existantes sont conservées.'); }); });
 app.addEventListener('submit', (event) => { handleSubmit(event).catch((error) => { console.error(error); notify('Impossible d’enregistrer les changements.'); }); });
 app.addEventListener('change', handleChange);
+// File input is deliberately not a descendant of #app: focus-triggered
+// renders must not cancel the native file selection before change fires.
+restorePicker?.addEventListener('change', async (event) => {
+  const file = event.currentTarget.files?.[0];
+  event.currentTarget.value = '';
+  if (!file || restoreBusy) return;
+  restoreBusy = true;
+  restorePicker.disabled = true;
+  try {
+    await runRestore(file);
+  } catch (error) {
+    console.error('Échec de la restauration de la sauvegarde :', error);
+    const message = `Restauration refusée : ${error?.message || 'Fichier illisible ou données invalides.'}`;
+    restoreFeedback(message, 'error');
+    notify(message);
+  } finally {
+    restoreBusy = false;
+    restorePicker.disabled = false;
+  }
+});
 
 async function initialize() {
   try {
@@ -756,6 +957,10 @@ async function initialize() {
     state.storageReady = true;
     const storedTheme = await getPreference('theme', 'light');
     state.theme = storedTheme === 'dark' ? 'dark' : 'light';
+    state.financeEnabled = await getPreference('financeEnabled', false);
+    const reminder = await getPreference('reminder', { enabled: false, time: '08:00' });
+    state.reminderEnabled = reminder?.enabled === true;
+    state.reminderTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(reminder?.time ?? '') ? reminder.time : '08:00';
   } catch (error) {
     console.error('Initialisation du stockage local impossible.', error);
     state.storageError = true;
@@ -771,4 +976,8 @@ clockBus?.addEventListener('message', () => { if (!state.modal) render(); });
 window.addEventListener('focus', () => { if (!state.modal) render(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.modal) render(); });
 setInterval(updateLiveClock, 1000);
+setInterval(checkReminder, 30000);
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => { /* Online first run works without SW. */ }));
+}
 initialize();

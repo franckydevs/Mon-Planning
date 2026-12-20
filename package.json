@@ -1,11 +1,11 @@
 {
   "name": "mon-planning",
-  "version": "0.3.2",
+  "version": "1.0.0-rc.2",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/generate-sw.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },
@@ -16,5 +16,6 @@
   "dependencies": {
     "dexie": "^4.4.7"
   },
-  "description": "Mon Planning - Gestion personnelle du temps de travail"
+  "description": "Mon Planning - Gestion personnelle du temps de travail",
+  "main": "desktop/main.cjs"
 }

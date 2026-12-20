@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "Mon Planning",
+  "short_name": "Mon Planning",
+  "description": "Mon temps de travail, simplement. Données locales, sans compte.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#6754a7",
+  "background_color": "#f7f6fa",
+  "lang": "fr",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
