@@ -25,10 +25,12 @@ jobs:
           npm audit --audit-level=high
       - name: Installer les outils Ubuntu sans changer les dependances du projet
         run: npm install --no-save --package-lock=false electron@45.8.2 electron-builder@26.18.1
+      - name: Audit complet avec Electron
+        run: npm audit --package-lock=false --audit-level=high
       - name: Construire AppImage sans publication
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --linux AppImage --x64 --publish never
+        run: npx electron-builder --config electron-builder.yml --linux AppImage --x64 --publish never
       - name: Verifier les artefacts
         run: |
           test -f release-ubuntu/Mon-Planning-*.AppImage
