@@ -453,3 +453,102 @@ h2 { margin-bottom: 0; font-size: 15px; font-weight: 700; }
   .hours-table-head, .hours-row, .hours-total-row { grid-template-columns: minmax(93px, .9fr) minmax(90px, 1.3fr) 54px; gap: 6px; font-size: 9px; }
   .hours-table-head { font-size: 8px; }
 }
+
+/* Lot 3 — pointage réel, correction et historique */
+.clock-heading { align-items: flex-start; }
+.clock-heading > .button { flex: none; }
+.clock-card { max-width: 760px; padding: 34px 26px; }
+.clock-status.is-working { color: var(--green); font-weight: 700; }
+.clock-status.is-working .status-indicator { background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
+.clock-status.is-paused { color: #aa7e37; font-weight: 700; }
+.clock-status.is-paused .status-indicator { background: #d7a752; box-shadow: 0 0 0 4px #f6ecd9; }
+.clock-display { line-height: 1.15; }
+.clock-caption { max-width: 390px; margin-bottom: 20px; font-size: 11px; line-height: 1.5; }
+.clock-job-select { display: grid; width: min(320px, 100%); gap: 7px; color: var(--muted); font-size: 11px; text-align: left; }
+.clock-job-select select {
+  width: 100%; min-height: 40px; padding: 8px 34px 8px 12px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface); color: var(--ink);
+  font: inherit; font-size: 11px;
+  box-shadow: 0 1px 3px #1f163809;
+}
+.clock-job-select select:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+
+.clock-action-stack { display: grid; width: 100%; justify-items: center; gap: 14px; }
+.clock-current-job { margin-bottom: 14px; color: var(--muted); font-size: 11px; }
+.clock-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; }
+.clock-buttons .button { min-height: 43px; }
+.button-danger { border-color: #e9c5c6; background: var(--surface); color: #a33e49; }
+.button-danger:hover:not(:disabled) { background: #fff0f1; }
+.clock-overview { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 18px; }
+.clock-overview .simple-card { display: grid; gap: 8px; }
+.clock-overview h2 { font-size: 25px; }
+.clock-overview .page-lead { font-size: 10px; }
+.clock-history { display: grid; gap: 13px; }
+.clock-history .card-heading { align-items: center; padding-bottom: 5px; }
+.clock-entries { display: grid; gap: 8px; }
+.clock-entry { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
+.clock-entry-body { display: grid; min-width: 0; gap: 5px; }
+.clock-entry-body strong { font-size: 11px; }
+.clock-entry-body span { color: var(--muted); font-size: 10px; }
+.clock-entry-body small { overflow-wrap: anywhere; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.clock-entry-side { display: grid; flex: none; justify-items: end; gap: 9px; }
+.clock-entry-side > strong { color: var(--purple); font-variant-numeric: tabular-nums; font-size: 14px; }
+.clock-entry-actions { display: flex; gap: 6px; }
+.clock-entry-actions .button { min-height: 30px; padding: 0 10px; }
+.clock-entry-actions .icon-button { width: 31px; height: 31px; }
+.clock-entry.is-void { opacity: .65; }
+.clock-entry.is-void .clock-entry-side > strong { color: var(--muted); }
+.clock-empty { margin: 10px 0 5px; color: var(--muted); font-size: 11px; }
+.clock-audit { padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.clock-audit summary { color: var(--purple); cursor: pointer; font-size: 11px; font-weight: 700; }
+.clock-audit ol { display: grid; gap: 10px; padding-left: 19px; }
+.clock-audit li { overflow-wrap: anywhere; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.clock-audit li strong { display: block; color: var(--ink); }
+.clock-audit li span { display: block; }
+.clock-history .helper-text { line-height: 1.5; }
+.hours-month-card { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 18px; }
+.hours-month-card .section-kicker { display: block; }
+.hours-month-card h2 { font-size: 13px; }
+.hours-month-diff { color: var(--purple); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.hours-table.is-actual .hours-table-head, .hours-table.is-actual .hours-row, .hours-table.is-actual .hours-total-row { grid-template-columns: minmax(140px, 1fr) repeat(3, minmax(74px, .7fr)); }
+.hours-table.is-actual .hours-table-head > span:not(:first-child),
+.hours-table.is-actual .hours-row > :not(:first-child),
+.hours-table.is-actual .hours-total-row > :not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.hours-table.is-actual .hours-row strong { text-align: right; }
+.hours-table.is-actual .hours-total-row strong { text-align: right; }
+.hours-table .hours-negative, .summary-card .hours-negative { color: #bd646a; }
+[data-theme='dark'] .clock-entry { background: var(--surface-soft); }
+[data-theme='dark'] .button-danger { border-color: #683d45; background: #33252e; color: #ecb5be; }
+[data-theme='dark'] .button-danger:hover { background: #442c34; }
+[data-theme='dark'] .clock-status.is-paused { color: #e4c38e; }
+[data-theme='dark'] .clock-status.is-paused .status-indicator { box-shadow: 0 0 0 4px #493b2b; }
+[data-theme='dark'] .hours-table .hours-negative, [data-theme='dark'] .summary-card .hours-negative { color: #e6adb3; }
+@media (max-width: 680px) {
+  .clock-heading { flex-direction: column; }
+  .clock-heading > .button { align-self: stretch; }
+  .clock-card { padding: 28px 14px; }
+  .clock-display { margin: 17px 0 8px; font-size: clamp(42px, 11vw, 64px); }
+  .clock-buttons { width: 100%; }
+  .clock-buttons .button { width: 100%; }
+  .clock-overview { gap: 9px; }
+  .clock-overview .simple-card { padding: 14px; }
+  .clock-overview h2 { font-size: 19px; }
+  .clock-entry { align-items: flex-start; }
+  .clock-entry-side > strong { font-size: 12px; }
+  .clock-entry-actions { flex-direction: column; }
+  .clock-entry-actions .button { min-height: 30px; }
+  .hours-month-card { align-items: flex-start; flex-direction: column; }
+  .hours-table.is-actual .hours-table-head { display: none; }
+  .hours-table.is-actual .hours-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 12px 0; }
+  .hours-table.is-actual .hours-row > span:first-child { grid-column: 1 / -1; font-weight: 700; }
+  .hours-table.is-actual .hours-row > span:nth-child(2)::before { display: block; content: 'Prévu'; color: var(--muted); font-size: 9px; font-weight: 400; }
+  .hours-table.is-actual .hours-row > strong:nth-child(3)::before { display: block; content: 'Réel'; color: var(--muted); font-size: 9px; font-weight: 400; }
+  .hours-table.is-actual .hours-row > strong:nth-child(4)::before { display: block; content: 'Écart'; color: var(--muted); font-size: 9px; font-weight: 400; }
+  .hours-table.is-actual .hours-total-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 12px 0; }
+  .hours-table.is-actual .hours-total-row > strong:first-child { grid-column: 1 / -1; text-align: left; }
+  .hours-table.is-actual .hours-total-row > span:nth-child(2) { text-align: left; }
+  .hours-table.is-actual .hours-total-row > strong { text-align: right; }
+  .clock-history .card-heading { gap: 7px; }
+  .clock-history .card-heading .button { min-height: 33px; padding: 0 9px; }
+}

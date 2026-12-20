@@ -1,4 +1,6 @@
 import './style.css';
+import { activeSession, displayMinutes, periodDisplayMinutes, sessionMinutesByLocalDay, displaySignedMinutes, displayWorkedDuration, paidBreakMinutes, periodWorkedMs, toLocalDateTime, unpaidBreakMinutes, validateManualRecord, workedMs } from './clock-logic.js';
+import { beginClock, beginPause, endClock, finishPause, saveManualClock, voidClockEntry } from './clock-store.js';
 import { db, getPreference, setPreference } from './database.js';
 import {
   addDays, calculateShiftMinutes, formatDuration, frenchPublicHolidays,
@@ -20,6 +22,10 @@ const state = {
   jobs: [],
   shifts: [],
   templates: [],
+  workSessions: [],
+  timeEdits: [],
+  clockJobId: null,
+  clockBusy: false,
   monthShifts: [],
   storageReady: false,
   storageError: false,
@@ -53,7 +59,11 @@ const formatMonth = (date) => new Intl.DateTimeFormat('fr-FR', { month: 'long', 
 const formatShortDate = (date) => new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' }).format(date);
 const titleCase = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const dateRange = (first, last) => `${formatShortDate(first)} – ${formatShortDate(last)}`;
-const jobName = (jobId) => state.jobs.find((job) => job.id === jobId)?.name ?? 'Sans emploi associé';
+const jobName = (jobId) => state.jobs.find((job) => job.id === jobId)?.name ?? (jobId == null ? 'Sans emploi associé' : 'Ancien emploi');
+const displayDateTime = (iso) => iso ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso)) : '—';
+const minutesWorked = (entries, first, last, now = new Date()) => periodDisplayMinutes(entries, first, last, now);
+const clockBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('MonPlanning-clock-v3') : null;
+
 
 function announce(message) {
   liveRegion.textContent = '';
@@ -98,6 +108,13 @@ async function loadViewData() {
     if (state.jobFilter === 'none') state.shifts = state.shifts.filter((shift) => shift.jobId == null);
     else if (state.jobFilter !== 'all') state.shifts = state.shifts.filter((shift) => String(shift.jobId ?? '') === state.jobFilter);
   }
+  if (['clock', 'hours', 'home'].includes(state.page)) {
+    state.workSessions = await db.workSessions.toArray();
+  }
+  if (state.page === 'clock') {
+    if (state.clockJobId != null && !state.jobs.some((job) => job.id === state.clockJobId && job.active)) state.clockJobId = null;
+    state.timeEdits = await db.timeEdits.orderBy('changedAt').reverse().limit(40).toArray();
+  }
   state.templates = await db.weekTemplates.orderBy('createdAt').reverse().toArray();
 }
 
@@ -114,6 +131,7 @@ function modalMarkup() {
   if (modal.type === 'job') return jobModalMarkup(modal.id);
   if (modal.type === 'shift') return shiftModalMarkup(modal.id, modal.date);
   if (modal.type === 'template') return templateModalMarkup();
+  if (modal.type === 'clock-entry') return clockEntryModalMarkup(modal.id);
   return '';
 }
 
@@ -129,7 +147,7 @@ function shell(content) {
         <nav class="primary-nav">${navigationMarkup()}</nav>
         <div class="sidebar-bottom">
           <div class="privacy-note"><span class="privacy-dot"></span><span><strong>Vos données restent ici</strong><small>Stockées sur cet appareil</small></span></div>
-          <small class="version-label">Mon Planning · base 0.2.0</small>
+          <small class="version-label">Mon Planning · base 0.3.1</small>
         </div>
       </aside>
       <main class="main-area">
@@ -284,20 +302,86 @@ function renderTemplatesPanel() {
     ${state.templates.length ? `<div class="template-list">${state.templates.map((template) => `<div class="template-item"><span class="template-symbol">▦</span><span class="template-copy"><strong>${escapeHtml(template.name)}</strong><small>Créée le ${escapeHtml(new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium' }).format(new Date(template.createdAt)))}</small></span><button class="button button-secondary" data-action="apply-template" data-id="${template.id}">Appliquer</button><button class="icon-button" data-action="delete-template" data-id="${template.id}" aria-label="Supprimer le modèle">×</button></div>`).join('')}</div>` : '<p class="template-empty">Aucune semaine type enregistrée pour le moment.</p>'}</section>`;
 }
 
+function clockJobOptions(selectedId, activeOnly = false) {
+  const options = state.jobs.filter((job) => !activeOnly || job.active);
+  return `<option value="" ${selectedId == null ? 'selected' : ''}>Sans emploi associé</option>${options.map((job) => `<option value="${job.id}" ${selectedId === job.id ? 'selected' : ''}>${escapeHtml(job.name)}${job.active ? '' : ' · Archivé'}</option>`).join('')}`;
+}
+
+function clockEntryCard(entry, now) {
+  const isRunning = !entry.endedAt;
+  const muted = Boolean(entry.voidedAt);
+  const pauses = unpaidBreakMinutes(entry, now);
+  const paidPauses = paidBreakMinutes(entry, now);
+  const date = displayDateTime(entry.startedAt);
+  const edited = state.timeEdits.some((edit) => edit.entryId === entry.id);
+  return `<article class="clock-entry ${muted ? 'is-void' : ''}"><div class="clock-entry-body"><strong>${escapeHtml(date)}</strong><span>${escapeHtml(jobName(entry.jobId))} · ${entry.source === 'manual' ? 'Saisie manuelle' : 'Pointage'}${muted ? ' · Annulé' : edited ? ' · Corrigé' : ''}</span><small>${escapeHtml(toLocalDateTime(entry.startedAt).slice(11))} → ${entry.endedAt ? escapeHtml(displayDateTime(entry.endedAt)) : (entry.status === 'paused' ? 'Pause en cours' : 'En cours')}${pauses ? ` · pause non payée ${pauses} min` : ''}${paidPauses ? ` · pause rémunérée ${paidPauses} min` : ''}${entry.note ? ` · ${escapeHtml(entry.note)}` : ''}</small></div><div class="clock-entry-side"><strong>${muted ? 'Annulé' : displayWorkedDuration(workedMs(entry, now))}</strong>${!isRunning && !muted ? `<div class="clock-entry-actions"><button class="button button-secondary" data-action="edit-clock-entry" data-id="${entry.id}">Corriger</button><button class="icon-button" data-action="void-clock-entry" data-id="${entry.id}" title="Annuler sans supprimer l’historique" aria-label="Annuler le pointage">×</button></div>` : ''}</div></article>`;
+}
+
+function auditDetail(edit) {
+  const before = edit.before;
+  const after = edit.after;
+  const change = edit.action === 'void' ? 'Pointage annulé' : `Correction : ${escapeHtml(displayDateTime(before?.startedAt))} → ${escapeHtml(displayDateTime(before?.endedAt))} remplacé par ${escapeHtml(displayDateTime(after?.startedAt))} → ${escapeHtml(displayDateTime(after?.endedAt))}`;
+  const changedPauses = before && after &&
+    (unpaidBreakMinutes(before) !== unpaidBreakMinutes(after) || paidBreakMinutes(before) !== paidBreakMinutes(after));
+  const pauseChange = changedPauses ? ` · Pauses : ${unpaidBreakMinutes(before)} min non payées / ${paidBreakMinutes(before)} min payées → ${unpaidBreakMinutes(after)} min non payées / ${paidBreakMinutes(after)} min payées` : '';
+  return `<li><strong>${escapeHtml(displayDateTime(edit.changedAt))}</strong><span>${change}${pauseChange}${edit.reason ? ` · ${escapeHtml(edit.reason)}` : ''}</span></li>`;
+}
+
 function renderClock() {
-  return `<div class="page-heading"><div><p class="eyebrow">SUIVEZ VOTRE TEMPS</p><h1>Ma pointeuse</h1><p class="page-lead">Enregistrez vos arrivées, pauses et départs.</p></div></div><article class="card clock-card"><div class="clock-status"><span class="status-indicator"></span>Pas encore pointée</div><div class="clock-display">00<span>:</span>00<span>:</span>00</div><p class="clock-caption">Temps travaillé aujourd'hui</p><button class="button button-primary clock-start" disabled title="Disponible dans le chapitre Pointeuse">Commencer ma journée</button><p class="helper-text">La pointeuse sera activée lors du chapitre dédié.</p></article><article class="card simple-card"><h2>Comment ça fonctionnera</h2><div class="steps-row"><div><span>1</span><strong>Arrivée</strong><small>Enregistrez votre début de journée</small></div><div><span>2</span><strong>Pause</strong><small>Déduisez vos pauses si besoin</small></div><div><span>3</span><strong>Départ</strong><small>Consultez votre total travaillé</small></div></div></article>`;
+  const now = new Date();
+  const current = activeSession(state.workSessions);
+  const todayKey = toLocalDateKey(now);
+  const todayWorked = periodWorkedMs(state.workSessions, todayKey, todayKey, now);
+  const recent = [...state.workSessions].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 25);
+  const status = current?.status === 'paused' ? 'En pause' : current ? 'Travail en cours' : 'Pointeuse disponible';
+  const badge = current?.status === 'paused' ? 'is-paused' : current ? 'is-working' : '';
+  const isBusy = state.clockBusy || state.storageError;
+  const controls = !current
+    ? `<div class="clock-action-stack"><label class="clock-job-select">Emploi pour ce pointage<select data-change="clock-job" aria-label="Emploi pour la pointeuse">${clockJobOptions(state.clockJobId, true)}</select></label><button class="button button-primary clock-start" data-action="clock-start" ${isBusy ? 'disabled' : ''}>▶ Commencer à travailler</button></div>`
+    : `<div class="clock-current-job">${escapeHtml(jobName(current.jobId))} · arrivée ${escapeHtml(displayDateTime(current.startedAt))}</div><div class="clock-buttons">${current.status === 'working'
+      ? `<button class="button button-secondary" data-action="clock-pause-unpaid" ${isBusy ? 'disabled' : ''}>⏸ Pause non rémunérée</button><button class="button button-secondary" data-action="clock-pause-paid" ${isBusy ? 'disabled' : ''}>⏸ Pause rémunérée</button>`
+      : `<button class="button button-primary" data-action="clock-resume" ${isBusy ? 'disabled' : ''}>▶ Reprendre le travail</button>`}
+      <button class="button button-danger" data-action="clock-end" ${isBusy ? 'disabled' : ''}>■ Terminer le pointage</button></div>`;
+  const edits = state.timeEdits.slice(0, 20);
+  return `<div class="page-heading clock-heading"><div><p class="eyebrow">SUIVEZ VOTRE TEMPS</p><h1>Ma pointeuse</h1><p class="page-lead">Arrivée, pauses et départs, enregistrés sur cet appareil.</p></div><button class="button button-secondary" data-action="new-clock-entry">＋ Saisir des heures manuellement</button></div>
+    <article class="card clock-card"><div class="clock-status ${badge}"><span class="status-indicator"></span>${status}</div><div class="clock-display" data-live-clock>${displayWorkedDuration(todayWorked)}</div><p class="clock-caption">Temps réellement travaillé aujourd’hui, pauses non payées déduites</p>${controls}<p class="helper-text">Une seule session ouverte à la fois. Le compteur reprend après fermeture à partir des horaires enregistrés.</p></article>
+    <div class="clock-overview"><article class="card simple-card"><span class="section-kicker">AUJOURD’HUI</span><h2 data-live-today>${formatDuration(minutesWorked(state.workSessions, todayKey, todayKey, now))}</h2><p class="page-lead">Total réel, y compris les créneaux terminés.</p></article><article class="card simple-card"><span class="section-kicker">CETTE SEMAINE</span><h2 data-live-week>${formatDuration(minutesWorked(state.workSessions, toLocalDateKey(getWeekDates(now)[0]), toLocalDateKey(getWeekDates(now)[6]), now))}</h2><p class="page-lead">Heures réellement travaillées.</p></article></div>
+    <section class="card simple-card clock-history"><div class="card-heading"><div><p class="eyebrow">HISTORIQUE</p><h2>Mes pointages récents</h2></div><button class="button button-secondary" data-action="new-clock-entry">＋ Ajouter</button></div>
+      ${recent.length ? `<div class="clock-entries">${recent.map((entry) => clockEntryCard(entry, now)).join('')}</div>` : `<p class="clock-empty">Aucun pointage pour le moment. Utilisez la pointeuse ou ajoutez vos heures manuellement.</p>`}
+      ${edits.length ? `<details class="clock-audit"><summary>Historique des corrections (${state.timeEdits.length}${state.timeEdits.length >= 40 ? '+' : ''})</summary><ol>${edits.map(auditDetail).join('')}</ol></details>` : ''}
+      <p class="helper-text">Les pointages annulés restent dans l’historique, mais ne sont pas comptabilisés. Les modifications sont tracées localement.</p>
+    </section>`;
+}
+
+function clockEntryModalMarkup(id) {
+  const entry = id ? state.workSessions.find((item) => item.id === Number(id)) : null;
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9);
+  const finish = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17);
+  const startLocal = entry ? toLocalDateTime(entry.startedAt) : toLocalDateTime(start.toISOString());
+  const endLocal = entry ? toLocalDateTime(entry.endedAt) : toLocalDateTime(finish.toISOString());
+  return `<div class="modal-backdrop" data-action="close-modal"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-heading"><div><p class="eyebrow">HEURES RÉELLES</p><h2 id="modal-title">${entry ? 'Corriger un pointage' : 'Ajouter des heures manuellement'}</h2></div><button class="icon-button" data-action="close-modal" aria-label="Fermer">×</button></div><form data-form="clock-entry" data-id="${entry?.id ?? ''}"><label>Emploi<select name="jobId">${clockJobOptions(entry?.jobId ?? null)}</select></label><div class="form-grid"><label>Arrivée <span class="required-mark">*</span><input type="datetime-local" name="startLocal" required autofocus value="${attr(startLocal)}"></label><label>Départ <span class="required-mark">*</span><input type="datetime-local" name="endLocal" required value="${attr(endLocal)}"></label></div><div class="form-grid clock-break-fields"><label>Pause non rémunérée (minutes)<input type="number" name="breakMinutes" min="0" step="1" required value="${entry ? unpaidBreakMinutes(entry) : 0}"></label><label>Pause rémunérée (minutes)<input type="number" name="paidBreakMinutes" min="0" step="1" required value="${entry ? paidBreakMinutes(entry) : 0}"></label></div><label>Note <span class="form-optional">(facultatif)</span><textarea name="note" maxlength="500" rows="2" placeholder="Ex. Correction d’un oubli">${escapeHtml(entry?.note ?? '')}</textarea></label>${entry ? '<label>Motif de la correction <span class="form-optional">(facultatif)</span><input name="reason" maxlength="300" placeholder="Ex. Heure de départ oubliée"></label>' : ''}<p class="form-help">Pour un travail de nuit, indiquez la date du lendemain pour le départ. Les pauses rémunérées restent incluses dans le temps travaillé ; seules les pauses non rémunérées sont déduites. Les pauses sans horaires précis sont réparties proportionnellement si la session traverse minuit.</p><p class="form-error" data-form-error hidden></p><div class="modal-actions"><button class="button button-secondary" type="button" data-action="close-modal">Annuler</button><button class="button button-primary" type="submit">${entry ? 'Enregistrer la correction' : 'Enregistrer les heures'}</button></div></form></section></div>`;
 }
 
 function renderHours() {
+  const now = new Date();
   const dates = getWeekDates(state.week);
-  const weekMinutes = sumShiftMinutes(state.shifts.filter((shift) => shift.date >= toLocalDateKey(dates[0]) && shift.date <= toLocalDateKey(dates[6])));
-  const monthMinutes = sumShiftMinutes(state.monthShifts);
-  const target = state.jobs.filter((job) => job.active).reduce((sum, job) => sum + (Number(job.weeklyMinutes) || 0), 0);
-  const rows = dates.map((date) => {
-    const shifts = shiftsForDay(toLocalDateKey(date));
-    return `<div class="hours-row"><span>${escapeHtml(titleCase(new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric' }).format(date)))}</span><span>${shifts.length ? shifts.map((shift) => shift.kind === 'work' || !shift.kind ? `${escapeHtml(shift.startAt)}–${escapeHtml(shift.endAt)}` : escapeHtml(kindOptions.find(([kind]) => kind === shift.kind)?.[1] ?? 'Absence')).join(', ') : '—'}</span><strong>${formatDuration(sumShiftMinutes(shifts))}</strong></div>`;
+  const first = toLocalDateKey(dates[0]);
+  const last = toLocalDateKey(dates[6]);
+  const planned = sumShiftMinutes(state.shifts.filter((shift) => shift.date >= first && shift.date <= last));
+  const dailyDisplay = sessionMinutesByLocalDay(state.workSessions, dates.map(toLocalDateKey), now);
+  const actual = dailyDisplay.reduce((total, minutes) => total + minutes, 0);
+  const monthStart = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
+  const monthEnd = toLocalDateKey(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+  const monthPlanned = sumShiftMinutes(state.monthShifts);
+  const monthActual = minutesWorked(state.workSessions, monthStart, monthEnd, now);
+  const rows = dates.map((date, index) => {
+    const key = toLocalDateKey(date);
+    const plan = sumShiftMinutes(shiftsForDay(key));
+    const real = dailyDisplay[index];
+    return `<div class="hours-row"><span>${escapeHtml(titleCase(new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric' }).format(date)))}</span><span>${formatDuration(plan)}</span><strong>${formatDuration(real)}</strong><strong class="${real < plan ? 'hours-negative' : ''}">${displaySignedMinutes(real - plan)}</strong></div>`;
   }).join('');
-  return `<div class="page-heading"><div><p class="eyebrow">VOTRE SUIVI</p><h1>Mes heures</h1><p class="page-lead">Un récapitulatif simple de votre temps de travail.</p></div></div><div class="summary-grid"><article class="card summary-card"><span class="section-kicker">CETTE SEMAINE</span><strong>${formatDuration(weekMinutes)}</strong><small>${target ? `Contrat actif : ${formatDuration(target)} / semaine` : 'Aucun objectif hebdomadaire défini'}</small></article><article class="card summary-card"><span class="section-kicker">CE MOIS-CI</span><strong>${formatDuration(monthMinutes)}</strong><small>Heures planifiées</small></article><article class="card summary-card"><span class="section-kicker">EMPLOIS ACTIFS</span><strong>${state.jobs.filter((job) => job.active).length}</strong><small>${state.jobs.length ? 'Profil(s) configuré(s)' : 'À ajouter si besoin'}</small></article></div><article class="card simple-card hours-table"><div class="card-heading"><div><span class="section-kicker">DU ${escapeHtml(dateRange(dates[0], dates[6]))}</span><h2>Détail de la semaine</h2></div><button class="button button-secondary" data-page="planning">Modifier le planning</button></div><div class="hours-table-head"><span>Jour</span><span>Horaires / activité</span><span>Total</span></div>${rows}<div class="hours-total-row"><strong>Total planifié</strong><strong>${formatDuration(weekMinutes)}</strong></div></article>`;
+  return `<div class="page-heading"><div><p class="eyebrow">VOTRE SUIVI</p><h1>Mes heures</h1><p class="page-lead">Heures planifiées et heures réellement pointées restent distinctes.</p></div></div><div class="summary-grid"><article class="card summary-card"><span class="section-kicker">PRÉVUES CETTE SEMAINE</span><strong>${formatDuration(planned)}</strong><small>Selon votre planning</small></article><article class="card summary-card"><span class="section-kicker">RÉALISÉES CETTE SEMAINE</span><strong>${formatDuration(actual)}</strong><small>Pointages et saisies manuelles</small></article><article class="card summary-card"><span class="section-kicker">ÉCART CETTE SEMAINE</span><strong class="${actual < planned ? 'hours-negative' : ''}">${displaySignedMinutes(actual - planned)}</strong><small>Réalisées moins prévues (pas un solde d’heures supplémentaires)</small></article></div><article class="card simple-card hours-month-card"><div><span class="section-kicker">CE MOIS-CI</span><h2>${formatDuration(monthPlanned)} prévues · ${formatDuration(monthActual)} réalisées</h2></div><span class="hours-month-diff">Écart ${displaySignedMinutes(monthActual - monthPlanned)}</span></article><article class="card simple-card hours-table is-actual"><div class="card-heading"><div><span class="section-kicker">DU ${escapeHtml(dateRange(dates[0], dates[6]))}</span><h2>Détail de la semaine</h2></div><button class="button button-secondary" data-page="clock">Ouvrir la pointeuse</button></div><div class="hours-table-head"><span>Jour</span><span>Prévu</span><span>Réel</span><span>Écart</span></div>${rows}<div class="hours-total-row"><strong>Total de la semaine</strong><span>${formatDuration(planned)}</span><strong>${formatDuration(actual)}</strong><strong>${displaySignedMinutes(actual - planned)}</strong></div></article><p class="helper-text">Chaque pointage est arrondi à la minute inférieure ; ses minutes sont ensuite réparties entre les jours civils réels. Les minutes d’un pointage ne sont jamais reportées sur un autre. Le bilan annuel et les exports seront ajoutés au chapitre suivant.</p>`;
 }
 
 function renderSettings() {
@@ -430,6 +514,63 @@ async function saveTemplate(form) {
   notify('Semaine type enregistrée.');
 }
 
+async function performClockAction(operation, success) {
+  if (state.clockBusy) return;
+  state.clockBusy = true;
+  try {
+    await operation();
+    clockBus?.postMessage('refresh');
+    notify(success);
+  } catch (error) {
+    console.error(error);
+    notify(error.message || 'Impossible de modifier la pointeuse.');
+  } finally {
+    state.clockBusy = false;
+  }
+}
+
+async function saveClockEntryForm(form) {
+  const values = Object.fromEntries(new FormData(form).entries());
+  const id = form.dataset.id ? Number(form.dataset.id) : null;
+  const result = validateManualRecord(values);
+  if (!result.valid) return showFormError(form, result.error);
+  try {
+    await saveManualClock(values, id);
+    state.modal = null;
+    clockBus?.postMessage('refresh');
+    notify(id == null ? 'Heures réellement travaillées enregistrées.' : 'Correction enregistrée dans l’historique.');
+  } catch (error) {
+    console.error(error);
+    showFormError(form, error.message || 'Enregistrement impossible.');
+  }
+}
+
+async function cancelClockEntry(id) {
+  if (!window.confirm('Annuler ce pointage ? Il sera conservé dans l’historique mais exclu des calculs.')) return;
+  try {
+    await voidClockEntry(id);
+    clockBus?.postMessage('refresh');
+    notify('Pointage annulé, historique conservé.');
+  } catch (error) {
+    console.error(error);
+    notify(error.message || 'Annulation impossible.');
+  }
+}
+
+function updateLiveClock() {
+  if (state.page !== 'clock' || state.modal) return;
+  const display = app.querySelector('[data-live-clock]');
+  if (!display) return;
+  const now = new Date();
+  const day = toLocalDateKey(now);
+  const ms = periodWorkedMs(state.workSessions, day, day, now);
+  display.textContent = displayWorkedDuration(ms);
+  const daily = app.querySelector('[data-live-today]');
+  if (daily) daily.textContent = formatDuration(minutesWorked(state.workSessions, day, day, now));
+  const weekly = app.querySelector('[data-live-week]');
+  if (weekly) weekly.textContent = formatDuration(minutesWorked(state.workSessions, toLocalDateKey(getWeekDates(now)[0]), toLocalDateKey(getWeekDates(now)[6]), now));
+}
+
 function setModal(modal) {
   state.modal = modal;
   render();
@@ -498,6 +639,14 @@ async function handleClick(event) {
     case 'apply-template': await applyTemplate(target.dataset.id); break;
     case 'delete-template': await deleteTemplate(target.dataset.id); break;
     case 'duplicate-week': await duplicateWeek(); break;
+    case 'clock-start': await performClockAction(() => beginClock(state.clockJobId), 'Arrivée enregistrée.'); break;
+    case 'clock-pause-unpaid': await performClockAction(() => beginPause(false), 'Pause non rémunérée commencée.'); break;
+    case 'clock-pause-paid': await performClockAction(() => beginPause(true), 'Pause rémunérée commencée.'); break;
+    case 'clock-resume': await performClockAction(finishPause, 'Reprise enregistrée.'); break;
+    case 'clock-end': await performClockAction(endClock, 'Départ enregistré.'); break;
+    case 'new-clock-entry': setModal({ type: 'clock-entry' }); break;
+    case 'edit-clock-entry': setModal({ type: 'clock-entry', id: target.dataset.id }); break;
+    case 'void-clock-entry': await cancelClockEntry(Number(target.dataset.id)); break;
   }
 }
 
@@ -509,6 +658,7 @@ async function handleSubmit(event) {
   if (form.dataset.form === 'job') await saveJob(form);
   if (form.dataset.form === 'shift') await saveShift(form);
   if (form.dataset.form === 'template') await saveTemplate(form);
+  if (form.dataset.form === 'clock-entry') await saveClockEntryForm(form);
 }
 
 function handleChange(event) {
@@ -519,6 +669,10 @@ function handleChange(event) {
   if (event.target.matches('[name="kind"]')) {
     const workFields = app.querySelector('[data-work-fields]');
     if (workFields) workFields.hidden = event.target.value !== 'work';
+  }
+  if (event.target.matches('[data-change="clock-job"]')) {
+    state.clockJobId = event.target.value ? Number(event.target.value) : null;
+    setPreference('lastClockJobId', state.clockJobId).catch((error) => console.warn('Préférence non enregistrée.', error));
   }
   if (event.target.matches('.theme-checkbox')) toggleTheme();
 }
@@ -606,7 +760,15 @@ async function initialize() {
     console.error('Initialisation du stockage local impossible.', error);
     state.storageError = true;
   }
+  try {
+    const lastJob = await getPreference('lastClockJobId', null);
+    state.clockJobId = lastJob == null ? null : Number(lastJob);
+  } catch { state.clockJobId = null; }
   render();
 }
 
+clockBus?.addEventListener('message', () => { if (!state.modal) render(); });
+window.addEventListener('focus', () => { if (!state.modal) render(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.modal) render(); });
+setInterval(updateLiveClock, 1000);
 initialize();
