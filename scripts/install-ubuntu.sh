@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# One-time transition from legacy RC6 to a release-capable Ubuntu AppImage.
+# Official Mon Planning Ubuntu AppImage installer.
 # Does not touch application profiles, IndexedDB or exported JSON backups.
 set -euo pipefail
 repo='franckydevs/Mon-Planning'
-tag="${1:-v1.0.0-rc.7}"
-if [[ ! "$tag" =~ ^v1\.0\.0(-rc\.[0-9]+)?$ ]]; then
+tag="${1:-v1.0.1}"
+if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
   echo 'Tag de version refuse.' >&2
   exit 2
 fi
