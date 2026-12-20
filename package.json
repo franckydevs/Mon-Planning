@@ -1,21 +1,29 @@
 {
   "name": "mon-planning",
-  "version": "1.0.0-rc.6",
+  "version": "1.0.0-rc.7",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/generate-sw.mjs",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run src",
+    "test:desktop": "node --test desktop/updater.test.cjs",
+    "check:release": "node scripts/check-update-artifacts.mjs"
   },
   "devDependencies": {
     "vite": "^8.4.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1"
   },
   "dependencies": {
-    "dexie": "^4.4.7"
+    "dexie": "^4.4.7",
+    "electron-updater": "6.8.11"
   },
   "description": "Mon Planning - Gestion personnelle du temps de travail",
-  "main": "desktop/main.cjs"
+  "main": "desktop/main.cjs",
+  "overrides": {
+    "tar": "8.1.10"
+  }
 }

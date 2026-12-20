@@ -1,4 +1,4 @@
-# Mon Planning ONLY. Manual workflow; no release or Cloudflare deployment.
+# Mon Planning ONLY. Manual candidate build; never publishes a GitHub Release.
 name: Construire Mon Planning Ubuntu (manuel)
 on:
   workflow_dispatch:
@@ -14,34 +14,32 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Installer les dependances verifiees
+      - name: Dependencies pinned by package-lock
         run: npm ci
-      - name: Tests fonctionnels et PWA
+      - name: Functional, offline, production and updater tests
         run: |
           npm test
+          npm run test:desktop
           node --test scripts/pwa-offline.check.mjs
           npm run build
           node scripts/check-production.mjs
           npm audit --audit-level=high
-      - name: Installer les outils Ubuntu sans changer les dependances du projet
-        run: npm install --no-save --package-lock=false electron@45.8.2 electron-builder@26.18.1
-      - name: Audit complet avec Electron
-        run: npm audit --package-lock=false --audit-level=high
-      - name: Construire AppImage sans publication
+      - name: Build AppImage without publishing
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --config electron-builder.yml --linux AppImage --x64 --publish never
-      - name: Verifier les artefacts
+      - name: Verify release metadata and file integrity
         run: |
-          test -f release-ubuntu/Mon-Planning-*.AppImage
-          file release-ubuntu/*.AppImage
-          sha256sum release-ubuntu/*.AppImage | tee release-ubuntu/SHA256SUMS.txt
-      - name: Conserver le candidat pour les essais sur Ubuntu
+          node scripts/ensure-update-metadata.mjs
+          npm run check:release
+          ( cd release-ubuntu && sha256sum -- *.AppImage | tee SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt )
+      - name: Save candidate artifact
         uses: actions/upload-artifact@v4
         with:
           name: Mon-Planning-Ubuntu-candidat
           path: |
             release-ubuntu/*.AppImage
+            release-ubuntu/*-linux.yml
             release-ubuntu/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

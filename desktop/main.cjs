@@ -1,4 +1,5 @@
-// Optional Ubuntu AppImage launcher, tested only after a Linux CI build.
+// Mon Planning Ubuntu launcher: fully local data, opt-in GitHub release updates.
+const { startUbuntuUpdater } = require('./updater.cjs');
 const { app, BrowserWindow, net, protocol } = require('electron');
 const { resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -27,5 +28,8 @@ app.whenReady().then(async () => {
   window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('monplanning://app/')) event.preventDefault(); });
   await window.loadURL('monplanning://app/index.html');
   window.show();
+  // Updates run only in the installed, versionless-name Ubuntu AppImage.
+  // No prompt, no abrupt restart: download now, replace on normal quit.
+  startUbuntuUpdater(app);
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

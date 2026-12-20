@@ -1,0 +1,72 @@
+# Mon Planning ONLY. RC tags are public *pre-releases*, not stable releases.
+# Cloudflare Pages production tracks main: this workflow does not modify main.
+name: Publier Mon Planning Ubuntu (version taguee)
+on:
+  push:
+    tags:
+      - 'v1.0.*'
+permissions:
+  contents: read
+jobs:
+  ubuntu-release:
+    if: github.repository == 'franckydevs/Mon-Planning'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify version matches pushed tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo 'Tag and package version mismatch'; exit 1; }
+          test "${GITHUB_REPOSITORY}" = 'franckydevs/Mon-Planning'
+      - name: Install exact dependencies
+        run: npm ci
+      - name: Run test gates and security audit
+        run: |
+          npm test
+          npm run test:desktop
+          node --test scripts/pwa-offline.check.mjs
+          npm run build
+          node scripts/check-production.mjs
+          npm audit --audit-level=high
+      - name: Build and verify release
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx electron-builder --config electron-builder.yml --linux AppImage --x64 --publish never
+          node scripts/ensure-update-metadata.mjs
+          npm run check:release
+          ( cd release-ubuntu && sha256sum -- *.AppImage > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt )
+      - name: Publish only after all checks pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          files=(release-ubuntu/*.AppImage release-ubuntu/*-linux.yml release-ubuntu/SHA256SUMS.txt)
+          test -f "${files[0]}"
+          test -f "${files[1]}"
+          if [[ "${version}" == *-* ]]; then
+            gh release create "${GITHUB_REF_NAME}" "${files[@]}" \
+              --title "Mon Planning Ubuntu ${version} (candidat)" \
+              --notes 'Version de test Ubuntu. Mise a jour automatique uniquement depuis une AppImage installee sous le nom Mon-Planning.AppImage.' \
+              --prerelease --verify-tag
+          else
+            gh release create "${GITHUB_REF_NAME}" "${files[@]}" \
+              --title "Mon Planning Ubuntu ${version}" \
+              --notes 'Version stable apres validation sur appareils reels.' \
+              --verify-tag
+          fi

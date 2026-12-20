@@ -4,6 +4,8 @@ artifactName: Mon-Planning-${version}-${arch}.${ext}
 files:
   - dist/**/*
   - desktop/main.cjs
+  - desktop/updater.cjs
+  - desktop/updater-policy.cjs
   - package.json
 linux:
   category: Office
@@ -14,4 +16,7 @@ linux:
   icon: public/icons/icon-512.png
 directories:
   output: release-ubuntu
-publish: null
+publish:
+  provider: github
+  owner: franckydevs
+  repo: Mon-Planning
