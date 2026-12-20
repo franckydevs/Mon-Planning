@@ -12,6 +12,15 @@ db.version(1).stores({
   preferences: '&key',
 });
 
+db.version(2).stores({
+  jobs: '++id, name, active, startDate, endDate',
+  shifts: '++id, jobId, date, status, [jobId+date]',
+  clockEvents: '++id, shiftId, jobId, at, type',
+  leaveBalances: '++id, jobId, year, category, [jobId+year]',
+  preferences: '&key',
+  weekTemplates: '++id, name, createdAt, jobId',
+});
+
 export async function getPreference(key, fallback = null) {
   const entry = await db.preferences.get(key);
   return entry ? entry.value : fallback;
