@@ -38,7 +38,12 @@ installed="$appdir/Mon-Planning.AppImage"
 if [[ -f "$installed" ]]; then
   cp -p -- "$installed" "$installed.previous"
 fi
-install -m 755 -- "$tmp/$filename" "$installed"
+# Stage the new executable on the same filesystem before replacement.
+staged="$(mktemp "$appdir/.mon-planning-update.XXXXXX")"
+trap 'rm -rf "$tmp"; rm -f -- "$staged"' EXIT
+install -m 755 -- "$tmp/$filename" "$staged"
+cmp -s -- "$tmp/$filename" "$staged"
+mv -fT -- "$staged" "$installed"
 # The official icon is non-critical. The application remains usable if the
 # image CDN is temporarily unavailable.
 curl -fL --retry 2 --connect-timeout 10 --proto '=https' --tlsv1.2 \

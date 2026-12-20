@@ -1,5 +1,40 @@
 'use strict';
-const { copyFile } = require('node:fs/promises');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+function atomicInstall(source, destination, expectedHash) {
+  if (!path.isAbsolute(source) || source === destination) {
+    throw new Error('Invalid update path');
+  }
+  if (typeof expectedHash !== 'string' || !expectedHash) {
+    throw new Error('Missing update checksum');
+  }
+
+  const temporary = fs.mkdtempSync(
+    path.join(path.dirname(destination), '.mon-planning-')
+  );
+  const staged = path.join(temporary, 'update.AppImage');
+  const previous = path.join(temporary, 'previous.AppImage');
+
+  try {
+    fs.copyFileSync(source, staged);
+    const actualHash = crypto.createHash('sha512')
+      .update(fs.readFileSync(staged)).digest('base64');
+
+    if (actualHash !== expectedHash) {
+      throw new Error('Update checksum mismatch');
+    }
+
+    fs.chmodSync(staged, 0o755);
+    fs.copyFileSync(destination, previous);
+    fs.chmodSync(previous, 0o755);
+    fs.renameSync(previous, backupPath(destination));
+    fs.renameSync(staged, destination);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
 const { canAutoUpdate, isPrerelease, backupPath } = require('./updater-policy.cjs');
 
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -10,7 +45,7 @@ const FIRST_CHECK_MS = 12 * 1000;
 // can be exercised without installing Electron or contacting GitHub.
 function createUbuntuUpdateService({
   app, updater, appImage = process.env.APPIMAGE, platform = process.platform,
-  testMode = false, log = console, backup = copyFile,
+  testMode = false, log = console, install = atomicInstall,
   timers = { setTimeout, setInterval }, now = Date.now,
 }) {
   if (!canAutoUpdate({ platform, packaged: app.isPackaged, appImage, testMode })) {
@@ -26,28 +61,41 @@ function createUbuntuUpdateService({
 
   let checking = false;
   let lastCheck = -Infinity;
-  let downloadSeen = false;
+  let pending = null;
   const message = (level, text) => {
     const write = typeof log[level] === 'function' ? log[level] : log.log;
     if (typeof write === 'function') write.call(log, `[Mon Planning updater] ${text}`);
   };
 
-  updater.on('error', error => message('warn', `Mise à jour indisponible : ${error?.message || 'erreur inconnue'}`));
+  updater.on('error', error => message('warn', `Mise ÃƒÂ  jour indisponible : ${error?.message || 'erreur inconnue'}`));
   updater.on('update-available', info => message('info', `Version ${info?.version || 'nouvelle'} detectee; telechargement automatique.`));
   updater.on('update-not-available', () => message('info', 'Application a jour.'));
-  updater.on('update-downloaded', async info => {
-    if (downloadSeen) return;
-    downloadSeen = true;
+  updater.on('update-downloaded', info => {
+    const file = info?.files?.find(item =>
+      typeof item.url === 'string' &&
+      item.url.endsWith('.AppImage')
+    );
+    if (!info?.downloadedFile || !file?.sha512) {
+      message('error', 'Update metadata incomplete.');
+      return;
+    }
+    pending = {
+      source: info.downloadedFile,
+      hash: file.sha512,
+      version: info.version,
+    };
+    message('info', `Version ${info.version} prete; installation a la fermeture.`);
+  });
+
+  app.on('will-quit', () => {
+    if (!pending) return;
+    const update = pending;
+    pending = null;
     try {
-      await backup(appImage, backupPath(appImage));
-      // electron-updater validates the package using the update manifest's
-      // sha512; the old AppImage backup stays alongside the installed app.
-      updater.autoInstallOnAppQuit = true;
-      message('info', `Version ${info?.version || 'nouvelle'} prete; installation a la fermeture.`);
+      install(update.source, appImage, update.hash);
+      message('info', `Version ${update.version} installee.`);
     } catch (error) {
-      downloadSeen = false;
-      updater.autoInstallOnAppQuit = false;
-      message('error', `Installation reportee : sauvegarde AppImage impossible (${error?.message || error}).`);
+      message('error', `Installation reportee : ${error.message}`);
     }
   });
 
@@ -87,4 +135,4 @@ function startUbuntuUpdater(app) {
   }
 }
 
-module.exports = { createUbuntuUpdateService, startUbuntuUpdater };
+module.exports = { createUbuntuUpdateService, startUbuntuUpdater, atomicInstall };

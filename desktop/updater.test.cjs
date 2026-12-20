@@ -2,21 +2,33 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
 const { canAutoUpdate, isPrerelease, backupPath } = require('./updater-policy.cjs');
-const { createUbuntuUpdateService } = require('./updater.cjs');
-const image = '/home/test/Applications/Mon-Planning.AppImage';
-const flush = () => new Promise(resolve => setImmediate(resolve));
+const { createUbuntuUpdateService, atomicInstall } = require('./updater.cjs');
+
+const image = path.join(os.homedir(), 'Applications', 'Mon-Planning.AppImage');
+const update = {
+  version: '1.0.0-rc.10',
+  downloadedFile: path.join(os.tmpdir(), 'candidate.AppImage'),
+  files: [{ url: 'candidate.AppImage', sha512: 'test-hash' }],
+};
 
 function fixture(overrides = {}) {
   const updater = new EventEmitter();
+  const app = new EventEmitter();
+  app.isPackaged = true;
+  app.getVersion = () => '1.0.0-rc.9';
   let checks = 0;
-  let tick = 1_000_000;
+  let tick = 1000000;
   const tasks = [];
-  updater.checkForUpdates = async () => { checks += 1; };
+  const installs = [];
+  updater.checkForUpdates = async () => { checks++; };
   const service = createUbuntuUpdateService({
-    app: { isPackaged: true, getVersion: () => '1.0.0-rc.7' },
-    updater, platform: 'linux', appImage: image,
-    backup: async () => {},
+    app, updater, platform: 'linux', appImage: image,
+    install: (...args) => installs.push(args),
     timers: {
       setTimeout: fn => { tasks.push(fn); return { unref() {} }; },
       setInterval: fn => { tasks.push(fn); return { unref() {} }; },
@@ -25,47 +37,99 @@ function fixture(overrides = {}) {
     log: { log() {}, info() {}, warn() {}, error() {} },
     ...overrides,
   });
-  return { updater, service, tasks, checks: () => checks, advance: ms => { tick += ms; } };
+  return { app, updater, service, installs, tasks,
+    checks: () => checks, advance: ms => { tick += ms; } };
 }
 
-test('enable only a packaged, stable-name Linux AppImage', () => {
-  assert.equal(canAutoUpdate({ platform: 'linux', packaged: true, appImage: image }), true);
-  assert.equal(canAutoUpdate({ platform: 'win32', packaged: true, appImage: image }), false);
-  assert.equal(canAutoUpdate({ platform: 'linux', packaged: false, appImage: image }), false);
-  assert.equal(canAutoUpdate({ platform: 'linux', packaged: true, appImage: '/tmp/Mon-Planning-1.0.0-rc.7-x86_64.AppImage' }), false);
-  assert.equal(canAutoUpdate({ platform: 'linux', packaged: true, appImage: image, testMode: true }), false);
-  assert.equal(canAutoUpdate({ platform: 'linux', packaged: true, appImage: 'relative.AppImage' }), false);
+test('only the personal installed Linux AppImage is eligible', () => {
+  const options = { platform: 'linux', packaged: true, appImage: image };
+  assert.equal(canAutoUpdate(options), true);
+  assert.equal(canAutoUpdate({ ...options, platform: 'win32' }), false);
+  assert.equal(canAutoUpdate({ ...options, packaged: false }), false);
+  assert.equal(canAutoUpdate({ ...options, testMode: true }), false);
+  assert.equal(canAutoUpdate({ ...options,
+    appImage: path.join(os.tmpdir(), 'Mon-Planning.AppImage') }), false);
 });
 
-test('recognize RC but not stable', () => {
-  assert.equal(isPrerelease('1.0.0-rc.7'), true);
+test('release policy and backup path', () => {
+  assert.equal(isPrerelease('1.0.0-rc.9'), true);
   assert.equal(isPrerelease('1.0.0'), false);
   assert.equal(backupPath(image), `${image}.previous`);
 });
 
-test('download is automatic, installation waits for successful backup', async () => {
-  let finishBackup;
-  const f = fixture({ backup: () => new Promise(resolve => { finishBackup = resolve; }) });
-  assert.equal(f.service.enabled, true);
+test('automatic download but installation only on quit', () => {
+  const f = fixture();
   assert.equal(f.updater.autoDownload, true);
+  assert.equal(f.updater.autoInstallOnAppQuit, false);
   assert.equal(f.updater.allowPrerelease, true);
   assert.equal(f.updater.allowDowngrade, false);
-  assert.equal(f.updater.autoInstallOnAppQuit, false);
-  f.updater.emit('update-downloaded', { version: '1.0.0-rc.8' });
-  assert.equal(f.updater.autoInstallOnAppQuit, false);
-  finishBackup();
-  await flush();
-  assert.equal(f.updater.autoInstallOnAppQuit, true);
+  f.updater.emit('update-downloaded', update);
+  assert.equal(f.installs.length, 0);
+  f.app.emit('will-quit');
+  assert.deepEqual(f.installs, [[update.downloadedFile, image, 'test-hash']]);
+  f.app.emit('will-quit');
+  assert.equal(f.installs.length, 1);
 });
 
-test('backup failure never authorizes replacing installed executable', async () => {
-  const f = fixture({ backup: async () => { throw Error('disk full'); } });
-  f.updater.emit('update-downloaded', { version: '1.0.0-rc.8' });
-  await flush();
-  assert.equal(f.updater.autoInstallOnAppQuit, false);
+test('incomplete metadata prevents installation', () => {
+  const f = fixture();
+  f.updater.emit('update-downloaded', { version: '1.0.0-rc.10' });
+  f.app.emit('will-quit');
+  assert.equal(f.installs.length, 0);
 });
 
-test('checks are debounced and network errors do not crash the app', async () => {
+test('installation failure does not crash shutdown', () => {
+  const f = fixture({ install: () => { throw Error('disk full'); } });
+  f.updater.emit('update-downloaded', update);
+  assert.doesNotThrow(() => f.app.emit('will-quit'));
+});
+
+test('atomic replacement preserves the previous executable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mon-planning-test-'));
+  try {
+    const source = path.join(dir, 'candidate.AppImage');
+    const destination = path.join(dir, 'Mon-Planning.AppImage');
+    fs.writeFileSync(source, 'new executable');
+    fs.writeFileSync(destination, 'old executable');
+    const hash = crypto.createHash('sha512')
+      .update('new executable').digest('base64');
+    atomicInstall(source, destination, hash);
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'new executable');
+    assert.equal(fs.readFileSync(backupPath(destination), 'utf8'), 'old executable');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('invalid checksum preserves installed executable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mon-planning-test-'));
+  try {
+    const source = path.join(dir, 'candidate.AppImage');
+    const destination = path.join(dir, 'Mon-Planning.AppImage');
+    fs.writeFileSync(source, 'corrupted executable');
+    fs.writeFileSync(destination, 'old executable');
+    assert.throws(() => atomicInstall(source, destination, 'invalid-hash'));
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'old executable');
+    assert.equal(fs.existsSync(backupPath(destination)), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing update file preserves installed executable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mon-planning-test-'));
+  try {
+    const destination = path.join(dir, 'Mon-Planning.AppImage');
+    fs.writeFileSync(destination, 'old executable');
+    assert.throws(() => atomicInstall(
+      path.join(dir, 'missing.AppImage'), destination, 'hash'));
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'old executable');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checks are debounced and offline errors are handled', async () => {
   const f = fixture();
   await f.service.check();
   await f.service.check();
@@ -75,7 +139,7 @@ test('checks are debounced and network errors do not crash the app', async () =>
   assert.equal(await f.service.check(), false);
 });
 
-test('disabled updater does not start timers or requests', () => {
+test('disabled updater starts no timers', () => {
   const f = fixture({ platform: 'win32' });
   assert.equal(f.service.enabled, false);
   assert.equal(f.tasks.length, 0);
